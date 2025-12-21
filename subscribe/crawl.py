@@ -530,7 +530,7 @@ def crawl_google(
         params["start"] = start
         content = re.sub(r"\\\\n", "", utils.http_get(url=url, params=params))
         content = re.sub(r"\?token\\\\u003d", "?token=", content, flags=re.I)
-        regex = r'https?://(?:[a-zA-Z0-9_\u4e00-\u9fa5\-]+\.)+[a-zA-Z0-9_\u4e00-\u9fa5\-]+/?(?:<em(?:\s+)?class="qkunPe">/?)?api/v1/client/subscribe\?token(?:</em>)?=[a-zA-Z0-9]{16,32}'
+        regex = r'https?://(?:[a-zA-Z0-9_\u4e00-\u9fa5\-]+\.)+[a-zA-Z0-9_\u4e00-\u9fa5\-]+(?::\d+)?/?(?:<em(?:\s+)?class="qkunPe">/?)?api/v1/client/subscribe\?token(?:</em>)?=[a-zA-Z0-9]{16,32}'
         subscribes = re.findall(regex, content)
         for s in subscribes:
             s = re.sub(r'<em(?:\s+)?class="qkunPe">|</em>|\s+', "", s).replace("http://", "https://", 1)
@@ -614,7 +614,7 @@ def crawl_yandex(
                 logger.error(f"[YandexCrawl] invalid regex pattern: {reject}")
                 continue
 
-            regex = r"https?://(?:[a-zA-Z0-9_\u4e00-\u9fa5\-]+\.)+[a-zA-Z0-9_\u4e00-\u9fa5\-]+/<b>api</b>/<b>v</b><b>1</b>/<b>client</b>/<b>subscribe</b>\?<b>token</b>=[a-zA-Z0-9]{16,32}"
+            regex = r"https?://(?:[a-zA-Z0-9_\u4e00-\u9fa5\-]+\.)+[a-zA-Z0-9_\u4e00-\u9fa5\-]+(?::\d+)?/<b>api</b>/<b>v</b><b>1</b>/<b>client</b>/<b>subscribe</b>\?<b>token</b>=[a-zA-Z0-9]{16,32}"
             links = re.findall(regex, group, flags=re.I)
             for link in links:
                 try:
@@ -1082,7 +1082,7 @@ def extract_subscribes(
         return {}
     try:
         limits, collections, proxies = max(1, limits), {}, []
-        sub_regex = r"https?://(?:[a-zA-Z0-9\u4e00-\u9fa5\-]+\.)+[a-zA-Z0-9\u4e00-\u9fa5\-]+(?:(?:(?:/index.php)?/api/v1/client/subscribe\?token=[a-zA-Z0-9]{16,32})|(?:/link/[a-zA-Z0-9]+\?(?:sub|mu|clash)=\d)|(?:/(?:s|sub)/[a-zA-Z0-9]{32}))|https://jmssub\.net/members/getsub\.php\?service=\d+&id=[a-zA-Z0-9\-]{36}(?:\S+)?"
+        sub_regex = r"https?://(?:[a-zA-Z0-9\u4e00-\u9fa5\-]+\.)+[a-zA-Z0-9\u4e00-\u9fa5\-]+(?::\d+)?(?:(?:(?:/index.php)?/api/v1/client/subscribe\?token=[a-zA-Z0-9]{16,32})|(?:/link/[a-zA-Z0-9]+\?(?:sub|mu|clash)=\d)|(?:/(?:s|sub)/[a-zA-Z0-9]{32}))|https://jmssub\.net/members/getsub\.php\?service=\d+&id=[a-zA-Z0-9\-]{36}(?:\S+)?"
         extra_regex = r"https?://(?:[a-zA-Z0-9\u4e00-\u9fa5\-]+\.)+[a-zA-Z0-9\u4e00-\u9fa5\-]+/sub\?(?:\S+)?target=\S+"
         protocal_regex = (
             r"(?:vmess|trojan|ss|ssr|snell|hysteria2|vless|hysteria|tuic|anytls)://[a-zA-Z0-9:.?+=@%&#_\-/]{10,}"
@@ -1103,6 +1103,15 @@ def extract_subscribes(
                 subscribes = re.findall(regex, content)
         else:
             subscribes = re.findall(regex, content, flags=re.I)
+
+        try:
+            parts = re.findall(
+                r"(?m)^#(?:\s+)?(?:!MANAGED-CONFIG|订阅链接)[^\n]*?(https?://[^\s\"'<>]+)", content, flags=re.I
+            )
+            if parts:
+                subscribes.extend([utils.trim(p) for p in parts])
+        except:
+            pass
 
         # 去重会打乱原本按日期排序的特性一致无法优先选择离当前时间较近的元素
         # subscribes = list(set(subscribes))
@@ -1500,10 +1509,10 @@ def collect_airport(
         )
 
     def crawl_ygpy() -> dict:
-        def get_links(url: str, prefix: str) -> list[str]:
+        def get_links(url: str, prefix: str, regex: str = r'href="(/vpn/\d{4}/\d{2}.html)"') -> list[str]:
             content = utils.http_get(url=url)
 
-            groups = re.findall(r'href="(/vpn/\d{4}/\d{2}.html)"', content, flags=re.I)
+            groups = re.findall(regex, content, flags=re.I)
             if not groups:
                 logger.warning(f"[AirPortCollector] cannot fetch article from url: {url}")
                 return []
@@ -1533,6 +1542,32 @@ def collect_airport(
         for item in items:
             if item and isinstance(item, dict):
                 result.update(item)
+
+        # Extract javascript link from peer page and then parse airport urls and coupons
+        javascripts = utils.multi_thread_run(
+            func=get_links,
+            tasks=[[x, base, r'href="(/assets/vpn_\d+_\d+.md.[A-Za-z0-9_\-]+.lean.js)"'] for x in articles],
+        )
+
+        airports = utils.multi_thread_run(
+            func=run_crawl,
+            tasks=[
+                [
+                    x[0],
+                    r'"详细信息"|测试报告"|"官方(群组|频道)|"更新于|"联系方式',
+                    r'{href:"(https?://[^\s]+/(?:#/register|auth)\?(?:code|invite)=[^\s]+)"}',
+                    r'{code:"([^\r\n\s]+)"}',
+                ]
+                for x in javascripts
+                if x and isinstance(x, list)
+            ],
+        )
+
+        for item in airports:
+            if not item or not isinstance(item, dict):
+                continue
+
+            result.update(item)
 
         return result
 
@@ -1592,6 +1627,9 @@ def collect_airport(
                 return {}
 
             for group in groups:
+                if not group or not isinstance(group, str):
+                    continue
+
                 words = re.findall(utils.trim(address_regex), group, flags=re.M)
                 address = words[0] if words else ""
                 if not address:
